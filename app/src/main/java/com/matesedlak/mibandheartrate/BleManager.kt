@@ -1,0 +1,129 @@
+package com.matesedlak.mibandheartrate
+
+import android.Manifest
+import android.bluetooth.*
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.app.ActivityCompat
+import java.util.*
+
+class BleManager(private val context: Context) {
+
+    private var bluetoothAdapter: BluetoothAdapter? = null
+    private var bluetoothGatt: BluetoothGatt? = null
+    private var authCharacteristic: BluetoothGattCharacteristic? = null
+    private var hrCharacteristic: BluetoothGattCharacteristic? = null
+
+    var onStatusChanged: ((String) -> Unit)? = null
+    var onHeartRateReceived: ((Int) -> Unit)? = null
+
+    private val gattCallback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                onStatusChanged?.invoke("Connected. Discovering services...")
+                if (ActivityCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.BLUETOOTH_CONNECT
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    onStatusChanged?.invoke("Permission BLUETOOTH_CONNECT not granted")
+                    return
+                }
+                gatt.discoverServices()
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                onStatusChanged?.invoke("Disconnected")
+            }
+        }
+
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                val authService = gatt.getService(UUID.fromString("0000fee0-0000-1000-8000-00805f9b34fb"))
+                authCharacteristic = authService?.getCharacteristic(UUID.fromString("00000009-0000-3512-2118-0009af100700"))
+                val hrService = gatt.getService(UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb"))
+                hrCharacteristic = hrService?.getCharacteristic(UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb"))
+
+                if (authCharacteristic != null) {
+                    onStatusChanged?.invoke("Authenticating...")
+                    enableNotifications(gatt, authCharacteristic!!)
+                    writeValue(gatt, authCharacteristic!!, byteArrayOf(0x02, 0x00))
+                } else {
+                    onStatusChanged?.invoke("Auth characteristic not found")
+                }
+            }
+        }
+
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            val value = characteristic.value
+            if (characteristic.uuid == authCharacteristic?.uuid) {
+                if (value.size > 3 && value[0] == 0x10.toByte() && value[1] == 0x02.toByte() && value[2] == 0x01.toByte()) {
+                    val nonce = value.copyOfRange(3, value.size)
+                    val encryptedNonce = CryptoUtils.encrypt(CryptoUtils.hexStringToByteArray(AUTH_KEY_HEX), nonce)
+                    val response = byteArrayOf(0x03, 0x00) + encryptedNonce
+                    writeValue(gatt, authCharacteristic!!, response)
+                } else if (value.size == 3 && value[0] == 0x10.toByte() && value[1] == 0x03.toByte() && value[2] == 0x01.toByte()) {
+                    onStatusChanged?.invoke("Authenticated. Enabling HR notifications...")
+                    enableNotifications(gatt, hrCharacteristic!!)
+                }
+            } else if (characteristic.uuid == hrCharacteristic?.uuid) {
+                val heartRate = if (value[0].toInt() and 0x01 == 0) {
+                    value[1].toInt() and 0xFF
+                } else {
+                    ((value[1].toInt() and 0xFF) shl 8) or (value[2].toInt() and 0xFF)
+                }
+                onHeartRateReceived?.invoke(heartRate)
+            }
+        }
+    }
+
+    fun connect() {
+        if (ActivityCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_SCAN
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            onStatusChanged?.invoke("Permission BLUETOOTH_SCAN not granted")
+            return
+        }
+        val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        bluetoothAdapter = bluetoothManager.adapter
+        val device = bluetoothAdapter?.getRemoteDevice(DEVICE_MAC_ADDRESS)
+        if (device == null) {
+            onStatusChanged?.invoke("Device not found")
+            return
+        }
+        bluetoothGatt = device.connectGatt(context, false, gattCallback)
+    }
+
+    private fun enableNotifications(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+        if (ActivityCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            onStatusChanged?.invoke("Permission BLUETOOTH_CONNECT not granted")
+            return
+        }
+        gatt.setCharacteristicNotification(characteristic, true)
+        val descriptor = characteristic.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
+        descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        gatt.writeDescriptor(descriptor)
+    }
+
+    private fun writeValue(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+        if (ActivityCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            onStatusChanged?.invoke("Permission BLUETOOTH_CONNECT not granted")
+            return
+        }
+        characteristic.value = value
+        gatt.writeCharacteristic(characteristic)
+    }
+
+    companion object {
+        private const val DEVICE_MAC_ADDRESS = "AA:BB:CC:DD:EE:FF" // TODO: Replace with your device's MAC address
+        private const val AUTH_KEY_HEX = "0123456789abcdef0123456789abcdef" // TODO: Replace with your 32-char hex auth key
+    }
+}
