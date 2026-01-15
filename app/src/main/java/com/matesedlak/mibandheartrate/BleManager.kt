@@ -6,11 +6,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
-import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import java.util.*
 
-@RequiresApi(Build.VERSION_CODES.S)
 class BleManager(private val context: Context) {
 
     private var bluetoothAdapter: BluetoothAdapter? = null
@@ -58,7 +56,6 @@ class BleManager(private val context: Context) {
             }
         }
 
-        // This is the modern callback for characteristic changes
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
             if (characteristic.uuid == authCharacteristic?.uuid) {
                 if (value.size > 3 && value[0] == 0x10.toByte() && value[1] == 0x02.toByte() && value[2] == 0x01.toByte()) {
@@ -79,12 +76,6 @@ class BleManager(private val context: Context) {
                 onHeartRateReceived?.invoke(heartRate)
             }
         }
-        
-        // Deprecated version, kept for compatibility with older devices if necessary, but empty
-        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-            // super.onCharacteristicChanged(gatt, characteristic)
-        }
-
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt?, characteristic: BluetoothGattCharacteristic?, status: Int) {
             super.onCharacteristicWrite(gatt, characteristic, status)
@@ -133,13 +124,11 @@ class BleManager(private val context: Context) {
         }
         gatt.setCharacteristicNotification(characteristic, true)
 
-        // Standard way to enable notifications
         val descriptor = characteristic.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
         if (descriptor != null) {
             descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             gatt.writeDescriptor(descriptor)
         } else {
-            // Custom way for Mi Band auth
             if (characteristic.uuid == authCharacteristic?.uuid) {
                 val notificationControlCharacteristic = characteristic.service.getCharacteristic(UUID.fromString("00000002-0000-1000-8000-00805f9b34fb"))
                 if (notificationControlCharacteristic != null) {
