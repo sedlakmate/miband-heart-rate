@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import java.util.*
 
@@ -56,16 +57,26 @@ class BleManager(private val context: Context) {
             }
         }
 
+        @RequiresApi(Build.VERSION_CODES.TIRAMISU)
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+            handleCharacteristicChange(characteristic, value)
+        }
+
+        @Deprecated("Used for legacy Android versions")
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            handleCharacteristicChange(characteristic, characteristic.value)
+        }
+        
+        private fun handleCharacteristicChange(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
             if (characteristic.uuid == authCharacteristic?.uuid) {
                 if (value.size > 3 && value[0] == 0x10.toByte() && value[1] == 0x02.toByte() && value[2] == 0x01.toByte()) {
                     val nonce = value.copyOfRange(3, value.size)
                     val encryptedNonce = CryptoUtils.encrypt(CryptoUtils.hexStringToByteArray(AUTH_KEY_HEX), nonce)
                     val response = byteArrayOf(0x03, 0x00) + encryptedNonce
-                    writeValue(gatt, authCharacteristic!!, response)
+                    writeValue(bluetoothGatt!!, authCharacteristic!!, response)
                 } else if (value.size == 3 && value[0] == 0x10.toByte() && value[1] == 0x03.toByte() && value[2] == 0x01.toByte()) {
                     onStatusChanged?.invoke("Authenticated. Enabling HR notifications...")
-                    enableNotifications(gatt, hrCharacteristic!!)
+                    enableNotifications(bluetoothGatt!!, hrCharacteristic!!)
                 }
             } else if (characteristic.uuid == hrCharacteristic?.uuid) {
                 val heartRate = if (value[0].toInt() and 0x01 == 0) {
@@ -81,7 +92,11 @@ class BleManager(private val context: Context) {
             super.onCharacteristicWrite(gatt, characteristic, status)
             if (status == BluetoothGatt.GATT_SUCCESS && enablingCustomNotifications) {
                 enablingCustomNotifications = false
-                Log.d("BleManager", "Custom notification enabled. Sending auth command.")
+                try {
+                    Thread.sleep(200) // Small delay to allow the device to process the notification setting
+                } catch (e: InterruptedException) {
+                    e.printStackTrace()
+                }
                 writeValue(gatt!!, authCharacteristic!!, byteArrayOf(0x02, 0x00))
             }
         }
@@ -133,13 +148,8 @@ class BleManager(private val context: Context) {
                 val notificationControlCharacteristic = characteristic.service.getCharacteristic(UUID.fromString("00000002-0000-1000-8000-00805f9b34fb"))
                 if (notificationControlCharacteristic != null) {
                     enablingCustomNotifications = true
-                    Log.d("BleManager", "Writing to custom notification characteristic.")
                     writeValue(gatt, notificationControlCharacteristic, byteArrayOf(0x01, 0x00))
-                } else {
-                     Log.e("BleManager", "Custom notification control characteristic not found.")
                 }
-            } else {
-                Log.e("BleManager", "Descriptor not found for characteristic: ${characteristic.uuid}")
             }
         }
     }
