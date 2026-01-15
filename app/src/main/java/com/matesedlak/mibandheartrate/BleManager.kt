@@ -1,11 +1,17 @@
 package com.matesedlak.mibandheartrate
 
 import android.Manifest
-import android.bluetooth.*
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.app.ActivityCompat
-import java.util.*
+import java.util.UUID
 
 class BleManager(private val context: Context) {
 
@@ -120,10 +126,5 @@ class BleManager(private val context: Context) {
         }
         characteristic.value = value
         gatt.writeCharacteristic(characteristic)
-    }
-
-    companion object {
-        private const val DEVICE_MAC_ADDRESS = "AA:BB:CC:DD:EE:FF" // TODO: Replace with your device's MAC address
-        private const val AUTH_KEY_HEX = "0123456789abcdef0123456789abcdef" // TODO: Replace with your 32-char hex auth key
     }
 }
