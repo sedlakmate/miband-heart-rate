@@ -1,24 +1,25 @@
 package com.matesedlak.mibandheartrate
 
 import android.Manifest
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothGatt
-import android.bluetooth.BluetoothGattCallback
-import android.bluetooth.BluetoothGattCharacteristic
-import android.bluetooth.BluetoothGattDescriptor
-import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothProfile
+import android.bluetooth.*
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
+import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
-import java.util.UUID
+import java.util.*
 
+@RequiresApi(Build.VERSION_CODES.S)
 class BleManager(private val context: Context) {
 
     private var bluetoothAdapter: BluetoothAdapter? = null
     private var bluetoothGatt: BluetoothGatt? = null
     private var authCharacteristic: BluetoothGattCharacteristic? = null
     private var hrCharacteristic: BluetoothGattCharacteristic? = null
+
+    // A flag to know that we are in the process of enabling custom notifications
+    private var enablingCustomNotifications = false
 
     var onStatusChanged: ((String) -> Unit)? = null
     var onHeartRateReceived: ((Int) -> Unit)? = null
@@ -43,23 +44,22 @@ class BleManager(private val context: Context) {
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
-                val authService = gatt.getService(UUID.fromString("0000fee0-0000-1000-8000-00805f9b34fb"))
-                authCharacteristic = authService?.getCharacteristic(UUID.fromString("00000009-0000-3512-2118-0009af100700"))
+                val authService = gatt.getService(UUID.fromString("0000fdab-0000-1000-8000-00805f9b34fb"))
+                authCharacteristic = authService?.getCharacteristic(UUID.fromString("00000001-0000-1000-8000-00805f9b34fb"))
                 val hrService = gatt.getService(UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb"))
                 hrCharacteristic = hrService?.getCharacteristic(UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb"))
 
                 if (authCharacteristic != null) {
                     onStatusChanged?.invoke("Authenticating...")
                     enableNotifications(gatt, authCharacteristic!!)
-                    writeValue(gatt, authCharacteristic!!, byteArrayOf(0x02, 0x00))
                 } else {
                     onStatusChanged?.invoke("Auth characteristic not found")
                 }
             }
         }
 
-        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-            val value = characteristic.value
+        // This is the modern callback for characteristic changes
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
             if (characteristic.uuid == authCharacteristic?.uuid) {
                 if (value.size > 3 && value[0] == 0x10.toByte() && value[1] == 0x02.toByte() && value[2] == 0x01.toByte()) {
                     val nonce = value.copyOfRange(3, value.size)
@@ -77,6 +77,28 @@ class BleManager(private val context: Context) {
                     ((value[1].toInt() and 0xFF) shl 8) or (value[2].toInt() and 0xFF)
                 }
                 onHeartRateReceived?.invoke(heartRate)
+            }
+        }
+        
+        // Deprecated version, kept for compatibility with older devices if necessary, but empty
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            // super.onCharacteristicChanged(gatt, characteristic)
+        }
+
+
+        override fun onCharacteristicWrite(gatt: BluetoothGatt?, characteristic: BluetoothGattCharacteristic?, status: Int) {
+            super.onCharacteristicWrite(gatt, characteristic, status)
+            if (status == BluetoothGatt.GATT_SUCCESS && enablingCustomNotifications) {
+                enablingCustomNotifications = false
+                Log.d("BleManager", "Custom notification enabled. Sending auth command.")
+                writeValue(gatt!!, authCharacteristic!!, byteArrayOf(0x02, 0x00))
+            }
+        }
+
+        override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            super.onDescriptorWrite(gatt, descriptor, status)
+             if (descriptor.characteristic.uuid == hrCharacteristic?.uuid) {
+                Log.d("BleManager", "HR notifications enabled.")
             }
         }
     }
@@ -110,9 +132,27 @@ class BleManager(private val context: Context) {
             return
         }
         gatt.setCharacteristicNotification(characteristic, true)
+
+        // Standard way to enable notifications
         val descriptor = characteristic.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
-        descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-        gatt.writeDescriptor(descriptor)
+        if (descriptor != null) {
+            descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            gatt.writeDescriptor(descriptor)
+        } else {
+            // Custom way for Mi Band auth
+            if (characteristic.uuid == authCharacteristic?.uuid) {
+                val notificationControlCharacteristic = characteristic.service.getCharacteristic(UUID.fromString("00000002-0000-1000-8000-00805f9b34fb"))
+                if (notificationControlCharacteristic != null) {
+                    enablingCustomNotifications = true
+                    Log.d("BleManager", "Writing to custom notification characteristic.")
+                    writeValue(gatt, notificationControlCharacteristic, byteArrayOf(0x01, 0x00))
+                } else {
+                     Log.e("BleManager", "Custom notification control characteristic not found.")
+                }
+            } else {
+                Log.e("BleManager", "Descriptor not found for characteristic: ${characteristic.uuid}")
+            }
+        }
     }
 
     private fun writeValue(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
